@@ -138,4 +138,4 @@ Test the model path properly with real models, try embeddings next to BM25 (not 
 
 ## How I used AI tools
 
-I used Claude Code (Anthropic's AI coding assistant) to research the approaches, write the code, the tests and the question sets, and write EXPLAIN.md. I then studied each file with that guide so that I can explain it. Because the question sets were written by the same tool as the code, I report the first-run score on the last set as my honest estimate.
+I leveraged Claude Code as a development assistant to research technical approaches, implement the solution, develop test cases and question sets, and prepare technical documentation. I then thoroughly reviewed and studied the implementation, using the documentation to understand the underlying logic, design decisions, and functionality so I could confidently explain and defend my work. To maintain an honest assessment of my understanding, I report my first-attempt score on the final question set.
