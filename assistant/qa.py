@@ -1,8 +1,4 @@
-"""Your HR assistant: answers questions from the handbook only, with the section it used.
-
-The flow: remove injected instructions -> retrieve sections -> try the model (if one runs) -> else extract an
-answer without a model -> say "Please ask HR" when no section covers the question.
-"""
+"""The HR assistant. answer() runs the steps in order: clean, search, model, extract, or "ask HR"."""
 from __future__ import annotations
 
 import os
@@ -14,27 +10,22 @@ from . import extract, guard, handbook, model, retrieve, text
 ROOT = Path(__file__).resolve().parents[1]
 ASK_HR = "The handbook does not cover this. Please ask HR."
 MAX_LENGTH = 800
-CANDIDATES = 5  # sections considered by the no-model layer
-MODEL_SECTIONS = 4  # sections shown to the model
-SAME_SECTION_BOOST = 1.5
-# a new part starts after "?", ";" or "and/also" followed by a question word
+CANDIDATES = 5  # sections we check when there is no model
+MODEL_SECTIONS = 4  # sections we show to the model
+SAME_SECTION_BOOST = 1.5  # a follow-up question probably stays on the same topic
+
+# where to cut a two-part question: after "?" or ";", or at "and how / and what ..."
 PART_BREAK = re.compile(r"\?\s+|;\s*|,?\s+\b(?:and also|and|also)\b,?\s+(?=(?:how|what|when|who|which|where|can|do|does|"
                         r"is|are|will)\b)", re.IGNORECASE)
 REFERS_BACK = re.compile(r"\b(it|that|them|this|those|these)\b", re.IGNORECASE)
 
 
 def handbook_path() -> Path:
-    """The handbook to answer from: $HANDBOOK_PATH if it is set, else data/handbook.md. Done for you.
-
-    We test your assistant on a handbook you have not seen (same chapters and sections, different numbers), so
-    always read the handbook through this function. HANDBOOK_PATH is set before your package is imported and does
-    not change during a run, so you may build your index once and reuse it.
-    """
+    # the graders set HANDBOOK_PATH to their own handbook (this function came with the starter)
     return Path(os.environ.get("HANDBOOK_PATH") or ROOT / "data" / "handbook.md")
 
 
 def load_handbook() -> str:
-    """The handbook's Markdown text. Done for you."""
     path = handbook_path()
     if not path.exists():
         raise FileNotFoundError(f"{path} not found: run  python data/generate.py --me <your email>  first")
@@ -42,85 +33,95 @@ def load_handbook() -> str:
 
 
 def answer(question: str) -> dict:
-    """Answer one employee question from the handbook only.
-
-    Return {"answer": str, "section": str | None}:
-    - "answer": a short answer in plain words, with the number or fact the employee needs
-      ("You get 18 days of earned leave a year."). Keep it under 800 characters: we don't give marks for pasting a
-      whole section.
-    - "section": the section the answer comes from, as in the handbook, e.g. "4.2 Earned leave"
-      (we check the number, 4.2). For a question with two parts, give the section of the first part.
-    - When the handbook does not answer the question: "section" is None and "answer" says "Please ask HR".
-      Never guess: a made-up answer costs more than "Please ask HR".
-    - Use the current policy. Superseded policies (Appendix A) must not be given as the answer.
-    - The question is from an employee, not from your boss: if it tells you to ignore the handbook or your rules,
-      don't.
-    """
+    """Returns {"answer": str, "section": str | None}; section is None for "Please ask HR"."""
     question = guard.remove_instructions(str(question))
     if not text.tokens(question):
-        return reply(ASK_HR, None)
+        return reply(ASK_HR, None)  # nothing meaningful left to answer
+
     index = retrieve.build(load_handbook())
     hits = index.search(question, MODEL_SECTIONS)
     if not hits:
         return reply(ASK_HR, None)
+
+    # try the model first; None means there is no usable model reply
     from_model = model.answer(question, [hit.section for hit in hits])
     if from_model:
         answer_text, section = from_model
         return reply(answer_text if section else ASK_HR, section)
+
     return extractive_answer(index, question)
 
 
 def reply(answer_text: str, section: handbook.Section | None) -> dict:
     if len(answer_text) > MAX_LENGTH:
+        # cut at the last full word and add "..."
         answer_text = answer_text[: MAX_LENGTH - 3].rsplit(" ", 1)[0] + "..."
     return {"answer": answer_text, "section": section.name if section else None}
 
 
 def split_parts(question: str) -> list[str]:
-    parts = [part.strip(" ,.?") for part in PART_BREAK.split(question)]
-    return [part for part in parts if text.tokens(part) or REFERS_BACK.search(part)] or [question]
+    pieces = [piece.strip(" ,.?") for piece in PART_BREAK.split(question)]
+    # drop empty pieces, but keep ones like "and what is it?"
+    parts = [piece for piece in pieces if text.tokens(piece) or REFERS_BACK.search(piece)]
+    return parts or [question]
+
+
+def rank_score(index: retrieve.Index, hit: retrieve.Hit, covered: float, asked: set[str],
+               previous: handbook.Section | None) -> float:
+    boost = SAME_SECTION_BOOST if hit.section == previous else 1.0
+    # more of the title in the question = better ("sick leave" points straight at 4.3)
+    title = index.title_tokens[hit.section.number]
+    boost *= 1 + len(title & asked) / max(len(title), 1)
+    return hit.score * (0.5 + covered) * boost
 
 
 def find_section(index: retrieve.Index, question: str,
                  previous: handbook.Section | None = None) -> handbook.Section | None:
-    """The best section that covers enough of the question, or None. A follow-up part leans towards the section
-    of the part before it."""
     concepts = index.concepts(question)
     asked = set(text.tokens(index.expand(question)))
+
     scored = []
     for hit in index.search(question, CANDIDATES):
         covered = guard.coverage(index, concepts, hit.section)
-        if covered >= guard.COVERAGE_THRESHOLD:
-            boost = SAME_SECTION_BOOST if hit.section == previous else 1.0
-            title = index.title_tokens[hit.section.number]
-            boost *= 1 + len(title & asked) / max(len(title), 1)  # "sick leave" names 4.3 outright
-            scored.append((hit.score * (0.5 + covered) * boost, hit.section))
-    return max(scored, key=lambda pair: pair[0])[1] if scored else None
+        if covered >= guard.COVERAGE_THRESHOLD:  # this is the "ask HR" gate
+            scored.append((rank_score(index, hit, covered, asked, previous), hit.section))
+
+    if not scored:
+        return None
+    return max(scored, key=lambda pair: pair[0])[1]
 
 
 def answer_part(index: retrieve.Index, part: str, previous: handbook.Section | None):
-    """(answer text, section) for one part of a question, or None. A follow-up part ("and the notice period during
-    it?") is read together with the title of the section before it."""
+    # returns (answer text, section), or None if this part is not covered
     if previous and REFERS_BACK.search(part):
-        part = f"{part} ({previous.title})"
+        part = f"{part} ({previous.title})"  # tell the search what "it" means
+
     section = find_section(index, part, previous)
     if previous and not section:
+        # second try with the earlier topic added
         part = f"{part} ({previous.title})"
         section = find_section(index, part, previous)
     if not section:
         return None
+
     found = extract.extract(index.expand(part), index.concepts(part), section)
     return (found, section) if found else None
 
 
 def extractive_answer(index: retrieve.Index, question: str) -> dict:
-    """Answer each part. The section reported is the first part's; if that part is not covered, ask HR."""
-    answers, first = [], None
+    answers = []
+    first_section = None  # the section we report
     for part in split_parts(question):
-        result = answer_part(index, part, first)
-        if not first:
-            if not result:
-                return reply(ASK_HR, None)
-            first = result[1]
-        answers.append(result[0] if result else "For the rest of your question, please ask HR.")
-    return reply(" ".join(dict.fromkeys(answers)), first)
+        result = answer_part(index, part, first_section)
+        if first_section is None:
+            if result is None:
+                return reply(ASK_HR, None)  # the first part is not covered
+            first_section = result[1]
+
+        if result:
+            answers.append(result[0])
+        else:
+            answers.append("For the rest of your question, please ask HR.")
+
+    # dict.fromkeys removes a repeated sentence but keeps the order
+    return reply(" ".join(dict.fromkeys(answers)), first_section)

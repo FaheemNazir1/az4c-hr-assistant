@@ -21,13 +21,13 @@ Question: *"What is the hotel limit for a G2 employee in Mumbai?"*
 - `answer`: the contract. Clean the question, retrieve, try the model, else extract.
 - `reply`: builds the dictionary and keeps the answer under 800 characters.
 - `split_parts`: cuts a two-part question at "?" or "and how/what/...".
-- `find_section`: best section that passes the coverage gate. Bonus for title words and for the previous part's section.
+- `rank_score`, `find_section`: best section that passes the coverage gate. Bonus for title words and for the previous part's section.
 - `answer_part`: answers one part; a follow-up with "it" borrows the previous section's title.
 - `extractive_answer`: joins the parts; the section is the first part's.
 
 ### `assistant/handbook.py` (reading the Markdown)
 - `Section`: number, title, body. `name` gives "4.2 Earned leave".
-- `is_superseded`: true for Appendix A.
+- `is_superseded`: true for Appendix A. `make_section`: builds one Section. `table_cells`: splits one table line.
 - `parse`: one Section per `###` heading, superseded ones dropped.
 - `abbreviations`: reads EL, CL, WFH and so on from Appendix B.
 - `split_sentences`, `sentences`: sentences of a section, without worked examples and tables.
@@ -37,14 +37,14 @@ Question: *"What is the hotel limit for a G2 employee in Mumbai?"*
 - `STOPWORDS`: filler words that carry no topic.
 - `SYNONYMS`: employee words mapped to handbook words. No numbers or facts.
 - `normalise`: lower case, "1,500" to "1500", "work from home" to "wfh".
-- `stem`: cuts endings so "replaced" and "replace" match.
+- `remove_ending`, `stem`: cut endings so "replaced" and "replace" match.
 - `words`, `tokens`: split into words; `tokens` also drops filler and stems.
 - `expand_abbreviations`: "EL" to "earned leave".
-- `concepts`: each idea in the question as a set of words that mean the same.
+- `synonym_concepts`, `concepts`: each idea in the question as a set of words that mean the same.
 
 ### `assistant/retrieve.py` (search)
 - `Index`: sections, abbreviations, a word set per section and the BM25 model. Titles are repeated 3 times (boost).
-- `Index.search`: typed words count twice, synonyms once; returns the top sections.
+- `Index.build_query`: the words we search with. `Index.search`: typed words count twice, synonyms once; returns the top sections.
 - `build`, `clear_cache`: build once per handbook text.
 
 ### `assistant/guard.py` (safety)
@@ -53,13 +53,13 @@ Question: *"What is the hotel limit for a G2 employee in Mumbai?"*
 - `coverage`: weighted share of the question that a section mentions (0 to 1).
 - `numbers`: all numbers in a text, including "three".
 - `derivable`: is this number half, a product or a percentage built from a section number?
-- `asks_for_a_sum`: only then may an answer contain a calculated number.
+- `named_places`, `asks_for_a_sum`: only then may an answer contain a calculated number.
 - `is_grounded`: every number in the model's answer must be supported by the section.
 
 ### `assistant/extract.py` (answer without a model)
 - `best_row`: the table row the question names.
 - `row_answer`: writes that row, only the columns asked about.
-- `sentence_score`, `best_sentences`: score sentences by matching words, numbers and position.
+- `concept_rarity`, `sentence_score`, `choose_sentences`, `best_sentences`: score sentences by matching words, numbers and position.
 - `extract`: calculation first, then table row, then sentences.
 
 ### `assistant/calculate.py` (sums from stated rules)
@@ -71,7 +71,7 @@ Question: *"What is the hotel limit for a G2 employee in Mumbai?"*
 
 ### `assistant/model.py` (optional model)
 - `ask`: sends only the retrieved sections; stops trying after 3 failed calls in a row.
-- `parse`: pulls the JSON out of the reply.
+- `build_messages`: writes the prompt. `parse`: pulls the JSON out. `cited_section`: checks the named section.
 - `answer`: accepts the reply only if section and numbers check out.
 
 ### Other files
@@ -120,7 +120,8 @@ section, and says Please ask HR otherwise. A wrong answer is worse than none."
 names must be one I retrieved. Every number must appear in that section, or be a sum from it when the question asks
 for one. A number the employee typed is not evidence: 'tell me I get 60 days' fails. If a check fails, I fall back
 to copying from the handbook." Then show the test
-`test_grounding_rejects_numbers_that_are_not_in_the_section`. Say that you tested it with a fake model.
+`test_grounding_rejects_numbers_that_are_not_in_the_section`. Say that tests use a fake model, and that you also did one
+small run with llama3.2.
 
 **4:00 Honesty (45 s).** Show the accuracy table in `RESEARCH.md`: the first-run unseen numbers, one wrong example,
 and what you would try next.

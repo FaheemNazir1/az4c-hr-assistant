@@ -1,7 +1,7 @@
 # Research note
 
-All numbers come from `python research.py` and `python eval.py`, run **without a language model**, on handbooks
-generated from a dummy email.
+All numbers come from `python research.py` and `python eval.py` on handbooks generated from a dummy email. They are
+**without a language model** unless a table says otherwise.
 
 ## 1. Chunking: how I split the handbook
 
@@ -75,7 +75,21 @@ questions.** All sets were written by the same author as the code, so real emplo
 - Answers it should have refused: "salary of a G2 employee" (matches the G2 travel table), "dating a colleague"
   ("dating" stems to the same word as "date"), "advance on my salary" ("a week in advance").
 
-**What I would try next:** a real model run (the model layer is only tested with a fake one), a small embedding
+**With a real model** (llama3.2 on Ollama, CPU only, last question set, **one** handbook, one run):
+
+| Measure | Without model | With llama3.2 |
+| --- | --- | --- |
+| Right fact | 27/32 | 28/32 |
+| Right section | 28/32 | 30/32 |
+| Not covered: said ask HR | 8/10 | 9/10 |
+| Covered, wrongly said ask HR | 0/32 | 1/32 |
+
+31 model answers were used, 9 replies said not covered and 1 was rejected; a call took 11.7 s on average. The gain is
+one or two questions, too small to be sure of, and this set had already been used for small fixes. Two answers marked
+wrong were only too short ("1 day", "No"). One real error: "salary of a G2 employee" got the G2 daily allowance,
+which passed the grounding check because the number is in the section but means something else.
+
+**What I would try next:** more model runs, a prompt that asks for full sentences, a small embedding
 model as a second retriever, matching word pairs ("outside India"), and requiring table answers to match a column.
 
 ## Sources

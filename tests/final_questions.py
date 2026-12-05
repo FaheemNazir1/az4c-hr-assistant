@@ -1,5 +1,5 @@
-"""Final check: written after tuning stopped and run once. Nothing in assistant/ was changed to fit these, so this
-is the most honest estimate of the score on unseen questions."""
+"""Final check: written after the main tuning and first run unchanged (72.7% right fact). Small general synonym and
+filler-word fixes were made after that run, so only the first-run score counts as unseen."""
 from __future__ import annotations
 
 from .my_questions import q

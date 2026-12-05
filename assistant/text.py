@@ -1,9 +1,10 @@
-"""Words: tokenising, light stemming and the synonym list. Everything here is general English about work; it holds
-no numbers or facts from any handbook."""
+"""Turns sentences into comparable words, and knows which words mean the same."""
 from __future__ import annotations
 
 import re
 
+# STOPWORDS are filler words that don't tell us the topic.
+# SYNONYMS pairs (what an employee might type, words the handbook is likely to use).
 STOPWORDS = frozenset("""
 a about after all also am an and any anyone are as at be been before being but by can could company did do does
 during each either every for from get gets give gives given got had has have he her here him his how i if in into
@@ -97,66 +98,84 @@ SYNONYMS = [
     (r"relieving|experience letter|salary certificate|address proof", "letters issued relieving"),
     (r"contact hr|reach hr|hr email|email hr", "contacting hr ticket portal email"),
 ]
-COMPILED_SYNONYMS = [(re.compile(rf"\b({pattern})s?\b"), words) for pattern, words in SYNONYMS]
+# build each search pattern once; \b means whole words only, "s?" also allows a plural
+SYNONYM_PATTERNS = [(re.compile(rf"\b({pattern})s?\b"), handbook_words) for pattern, handbook_words in SYNONYMS]
 
-
-def normalise(text: str) -> str:
-    """Lower case, no thousands commas, and one spelling for work-from-home."""
-    text = re.sub(r"(?<=\d),(?=\d)", "", text.lower().replace("’", "'"))
-    return re.sub(r"\bwork(ing|s|ed)?[ -]from[ -]home\b", "wfh", text)
-
-
-# forms the suffix rules below would not bring together
+# word forms that the ending rules below would not bring together
 IRREGULAR = {"paid": "pay", "insurance": "insur", "insured": "insur", "children": "child", "spent": "spend",
              "drove": "drive", "bought": "buy", "taken": "take", "flew": "fly"}
 
 
+def normalise(text: str) -> str:
+    text = text.lower().replace("’", "'")
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)  # "1,500" -> "1500"
+    return re.sub(r"\bwork(ing|s|ed)?[ -]from[ -]home\b", "wfh", text)  # one spelling only
+
+
+def remove_ending(word: str) -> str:
+    # drop "ing" or "ed" if at least 3 letters remain, otherwise drop a plural "s"
+    for ending in ("ing", "ed"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    if word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
 def stem(word: str) -> str:
-    """A very small stemmer: 'replaced', 'replaces' and 'replace' all become 'replac'."""
+    # so that "replaced", "replaces" and "replace" all become "replac"
     if word in IRREGULAR:
         return IRREGULAR[word]
     if len(word) <= 3 or word[0].isdigit():
-        return word
+        return word  # too short, or a number: leave it
     if word.endswith(("ies", "ied")):
-        return word[:-3] + "y"
-    for suffix in ("ing", "ed"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
-            word = word[: -len(suffix)]
-            break
-    else:
-        if word.endswith("s") and not word.endswith("ss"):
-            word = word[:-1]
-    return word[:-1] if word.endswith("e") and len(word) > 3 else word
+        return word[:-3] + "y"  # "carried" -> "carry"
+
+    word = remove_ending(word)
+    if word.endswith("e") and len(word) > 3:
+        word = word[:-1]
+    return word
 
 
 def words(text: str) -> list[str]:
-    return [w.removesuffix("'s") for w in re.findall(r"[a-z0-9]+(?:'[a-z]+)?(?:&[a-z])?", normalise(text))]
+    # letters and digits, also keeping "don't" and "f&f" as one word
+    found = re.findall(r"[a-z0-9]+(?:'[a-z]+)?(?:&[a-z])?", normalise(text))
+    return [word.removesuffix("'s") for word in found]
 
 
 def tokens(text: str) -> list[str]:
-    """Stemmed words of `text` without the filler words."""
-    return [stem(w) for w in words(text) if w not in STOPWORDS]
+    # the useful words of a text, stemmed
+    return [stem(word) for word in words(text) if word not in STOPWORDS]
 
 
 def expand_abbreviations(question: str, abbreviations: dict[str, str]) -> str:
-    """'How many EL?' -> 'How many earned leave?' (the list comes from the handbook)."""
-    def swap(match: re.Match) -> str:
-        return abbreviations.get(match.group(0).lower(), match.group(0))
+    # "How many EL?" -> "How many earned leave?"
+    def full_form(match: re.Match) -> str:
+        word = match.group(0)
+        return abbreviations.get(word.lower(), word)  # unknown words stay as they are
 
-    return re.sub(r"[A-Za-z]+(?:&[A-Za-z])?", swap, question)
+    return re.sub(r"[A-Za-z]+(?:&[A-Za-z])?", full_form, question)
+
+
+def synonym_concepts(question: str) -> tuple[list[frozenset[str]], set[str]]:
+    # returns the ideas matched by the synonym list, and which typed words they used up
+    cleaned = normalise(question)
+    found = []
+    used = set()
+    for pattern, handbook_words in SYNONYM_PATTERNS:
+        for match in pattern.finditer(cleaned):
+            typed = set(tokens(match.group(0)))
+            if typed and typed <= used:
+                continue  # an earlier synonym already covered these words
+            found.append(frozenset(typed | set(tokens(handbook_words))))
+            used |= typed
+    return found, used
 
 
 def concepts(question: str, use_synonyms: bool = True) -> list[frozenset[str]]:
-    """The ideas a question asks about. Each is a set of interchangeable stems: the word the employee typed plus
-    the handbook words that mean the same."""
-    text, found, used = normalise(question), [], set()
-    if use_synonyms:
-        for pattern, extra in COMPILED_SYNONYMS:
-            for match in pattern.finditer(text):
-                typed = set(tokens(match.group(0)))
-                if typed and typed <= used:
-                    continue
-                found.append(frozenset(typed | set(tokens(extra))))
-                used |= typed
-    found += [frozenset([t]) for t in dict.fromkeys(tokens(question)) if t not in used]
+    # a "concept" is one idea: a set of words that count as the same thing
+    found, used = synonym_concepts(question) if use_synonyms else ([], set())
+    for token in dict.fromkeys(tokens(question)):  # dict.fromkeys removes repeats, keeps order
+        if token not in used:
+            found.append(frozenset([token]))
     return found

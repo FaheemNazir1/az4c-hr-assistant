@@ -165,7 +165,7 @@ section covers the question. `EXPLAIN.md` walks through every file.
 
 ### What I would improve
 
-Test with a real model (so far only a fake one), try embeddings next to BM25, match word pairs such as "outside
+Test more with real models (so far one small run with llama3.2), try embeddings next to BM25, match word pairs such as "outside
 India", and make table answers stricter so "salary of a G2 employee" is refused. Without a model, answers are
 sentences copied from the handbook rather than a direct reply.
 
